@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中榮門診看診進度（可分享連結）</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#6b7280; --line:#e3e6ea;
+    --accent:#0b6e4f; --accent-soft:#e6f4ee; --warn:#b45309;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#14171a; --card:#1c2024; --ink:#e8eaed; --muted:#9aa3ad; --line:#2b3137;
+           --accent:#3ddc97; --accent-soft:#1d3a2e; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;background:var(--bg);color:var(--ink);
+       font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif}
+  .wrap{max-width:820px;margin:0 auto}
+  h1{font-size:1.15rem;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:.85rem;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;
+        margin-bottom:12px}
+  .card h2{font-size:1rem;margin:0 0 8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+  .badge{font-size:.72rem;padding:2px 8px;border-radius:999px;background:var(--accent-soft);
+         color:var(--accent);font-weight:600}
+  .badge.b2{background:#fef3c7;color:#92400e}
+  dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:0}
+  dt{font-size:.75rem;color:var(--muted)}
+  dd{margin:0;font-size:1.35rem;font-weight:700;font-variant-numeric:tabular-nums}
+  dd.small{font-size:.95rem;font-weight:600}
+  .loc{font-size:.8rem;color:var(--muted);margin-top:8px}
+  .msg{font-size:.8rem;color:var(--muted);margin-top:8px;border-top:1px dashed var(--line);padding-top:8px;
+       white-space:pre-wrap}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  input,select,button{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);
+       background:var(--card);color:var(--ink)}
+  button{background:var(--accent);color:#fff;border:none;font-weight:600;cursor:pointer}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  .hint{font-size:.78rem;color:var(--muted)}
+  .err{background:#fee2e2;color:#991b1b;padding:10px 12px;border-radius:10px;font-size:.85rem}
+  .foot{font-size:.75rem;color:var(--muted);text-align:center;margin-top:18px}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">中榮門診看診進度</h1>
+  <div class="sub">資料來源：臺中榮民總醫院公開看診進度 API · 每 60 秒自動更新</div>
+
+  <div class="bar" id="ctl">
+    <input id="q" placeholder="輸入診間號，例如 2320" inputmode="numeric" autocomplete="off">
+    <button id="go">查詢</button>
+    <button class="ghost" id="share">複製分享連結</button>
+  </div>
+  <div class="hint" id="hint"></div>
+
+  <div id="out"></div>
+  <div class="foot" id="foot"></div>
+</div>
+
+<script>
+const API = 'https://publicmobileappservice20171114025941.azurewebsites.net/api/RegService/CallLightInfo/OPD';
+const TF = {A:'上午', P:'下午', N:'晚上'};
+const state = { section:'', rooms:[], tf:'', lastUpdate:null, timer:null };
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function callApi(body){
+  const res = await fetch(API, {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ OPDSection:'', OPDRoom:'', OPDTimeFlag:'', ...body })
+  });
+  if(!res.ok) throw new Error('API 回應 ' + res.status);
+  const d = await res.json();
+  return Array.isArray(d.RECORDS) ? d.RECORDS : [];
+}
+
+// 以科別代碼或中文名稱查出代碼
+async function resolveSection(v){
+  if(/^[A-Z]{2,6}$/.test(v)) return v;
+  const groups = await callApi({ OPDSection:'GETLIST' });
+  for(const g of groups){
+    for(const it of (g.SECTIONLIST||[])){
+      if(it.SECTIONNMC === v || it.SECTIONNMC.includes(v)) return it.OPDSECTION;
+    }
+  }
+  return '';
+}
+
+function render(rows){
+  const out = $('#out');
+  if(!rows.length){
+    out.innerHTML = '<div class="card">目前沒有符合條件的資料（可能尚未開診或今日休診）。</div>';
+    return;
+  }
+  out.innerHTML = rows.map(r => `
+    <div class="card">
+      <h2>
+        ${esc(r.SECTIONNMC)}
+        <span class="badge">${esc(TF[r.OPDTIMEFLAG] || r.OPDTIMEFLAG || '')}</span>
+        <span class="badge b2">診間 ${esc(r.OPDROOM)}</span>
+      </h2>
+      <dl>
+        <div><dt>目前看診號</dt><dd>${esc(r.CURSEQ || '—')}</dd></div>
+        <div><dt>過號看診號</dt><dd>${esc(r.MAX_DELAY_OPDSEQ || '—')}</dd></div>
+        <div><dt>待看診人次</dt><dd>${esc(r.CUR_WAITING_CNT || '—')}</dd></div>
+        <div><dt>最末號</dt><dd>${esc(r.TOTSEQ || '—')}</dd></div>
+        <div><dt>醫師</dt><dd class="small">${esc(r.DRNMC || '—')}</dd></div>
+      </dl>
+      ${r.OPDROOMPLACE ? `<div class="loc">📍 ${esc(r.OPDROOMPLACE)}</div>` : ''}
+      ${r.OPDMSG ? `<div class="msg">${esc(r.OPDMSG)}</div>` : ''}
+    </div>`).join('');
+}
+
+function stamp(){
+  const d = new Date(), p = n => String(n).padStart(2,'0');
+  return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+async function load(){
+  try{
+    let rows = [];
+    if(state.section){
+      rows = await callApi({ OPDSection: state.section });
+    } else {
+      for(const room of state.rooms){
+        const got = await callApi({ OPDRoom: room, OPDTimeFlag: state.tf || '' });
+        rows.push(...got.filter(r => !state.tf || r.OPDTIMEFLAG === state.tf));
+      }
+    }
+    render(rows);
+    $('#foot').textContent = '更新時間：' + stamp();
+  }catch(e){
+    $('#out').innerHTML = `<div class="err">讀取失敗：${esc(e.message)}<br>請確認網路，或稍後重新整理。</div>`;
+  }
+}
+
+function buildShareUrl(){
+  const u = location.origin + location.pathname;
+  if(state.section) return `${u}?section=${encodeURIComponent(state.section)}`;
+  const p = new URLSearchParams();
+  p.set('room', state.rooms.join(','));
+  if(state.tf) p.set('tf', state.tf);
+  return `${u}?${p}`;
+}
+
+async function boot(){
+  const p = new URLSearchParams(location.search);
+  const sec = p.get('section') || p.get('s') || '';
+  const room = p.get('room') || p.get('r') || '';
+  const tf = (p.get('tf') || p.get('time') || '').toUpperCase();
+
+  if(sec){
+    state.section = await resolveSection(sec.trim());
+    if(!state.section){
+      $('#out').innerHTML = `<div class="err">找不到科別「${esc(sec)}」，請改用代碼（例如 CV）。</div>`;
+      return;
+    }
+    $('#title').textContent = '中榮看診進度 · ' + sec;
+  } else if(room){
+    state.rooms = room.split(/[,，\s]+/).filter(Boolean);
+    state.tf = TF[tf] ? tf : '';
+    $('#q').value = state.rooms.join(',');
+    $('#title').textContent = '中榮看診進度 · 診間 ' + state.rooms.join('/');
+  } else {
+    $('#hint').textContent = '這個頁面可直接帶參數分享，例如：?room=2320 或 ?section=CV';
+    $('#out').innerHTML = '<div class="card hint">輸入診間號查詢，或使用帶參數的網址（?room=2320&tf=A / ?section=CV）。</div>';
+    return;
+  }
+
+  $('#ctl').style.display = 'flex';
+  $('#hint').textContent = state.section ? '以科別查詢所有診間' : '以診間號查詢';
+  await load();
+  clearInterval(state.timer);
+  state.timer = setInterval(load, 60000);
+}
+
+$('#go').onclick = () => {
+  const v = $('#q').value.trim();
+  if(!v) return;
+  const p = new URLSearchParams(location.search);
+  p.set('room', v.replace(/[,，\s]+/g, ',')); p.delete('section'); p.delete('s');
+  history.replaceState(null,'', location.pathname + '?' + p);
+  location.reload();
+};
+$('#share').onclick = async () => {
+  const url = buildShareUrl();
+  try{ await navigator.clipboard.writeText(url); $('#hint').textContent = '已複製：' + url; }
+  catch{ prompt('複製這個連結：', url); }
+};
+boot();
+</script>
+</body>
+</html>
